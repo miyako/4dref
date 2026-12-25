@@ -17,11 +17,12 @@ compatibility as **UNKNOWN** unless an authoritative data source is available.
 ## Install
 
 Download a release archive from the repository's Releases page
-(`4dref-macos-universal.tar.xz` or `4dref-windows-x64.tar.xz`), verify it
-against `SHA256SUMS`, and unpack the executable. macOS releases are a universal binary signed
-with a Developer ID Application certificate and notarized by Apple. Windows
-releases are x86_64 and Authenticode-signed through the central 4D signing
-service.
+(`4dref-linux-x64.tar.xz`, `4dref-linux-arm64.tar.xz`,
+`4dref-macos-universal.tar.xz` or `4dref-windows-x64.tar.xz`), verify it
+against `SHA256SUMS`, and unpack the executable. Linux releases are static x64 and arm64 executables. macOS releases are a
+universal binary signed with a Developer ID Application certificate and
+notarized by Apple. Windows releases are x64 and Authenticode-signed through
+the central 4D signing service.
 
 No runtime dependencies are required for Form handling. Catalog validation
 requires `xmllint`; language lookups require the separately installed

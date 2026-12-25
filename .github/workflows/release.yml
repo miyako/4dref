@@ -119,6 +119,54 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            name: linux-x64
+          - target: aarch64-unknown-linux-musl
+            name: linux-arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.0
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Build static Linux executable
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          lld="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
+          RUSTFLAGS="-C linker=$lld" cargo build --locked --release --target "${{ matrix.target }}"
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+            target/x86_64-unknown-linux-musl/release/4dref version
+          fi
+      - name: Package twice and verify the Linux archive
+        run: |
+          set -euo pipefail
+          for output in dist/release-linux dist/release-linux-repro; do
+            python3 scripts/package.py --target "${{ matrix.target }}"               --binary "target/${{ matrix.target }}/release/4dref"               --revision "$GITHUB_SHA" --output "$output"
+          done
+          archive="dist/release-linux/4dref-${{ matrix.name }}.tar.xz"
+          cmp "$archive" "dist/release-linux-repro/4dref-${{ matrix.name }}.tar.xz"
+          hash=$(sha256sum "$archive" | awk '{print $1}')
+          python3 scripts/verify_asset.py "$archive" --target "${{ matrix.target }}" --sha256 "$hash"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: 4dref-${{ matrix.name }}-release
+          path: dist/release-linux/*
+          if-no-files-found: error
+          retention-days: 30
+
   windows-unsigned:
     runs-on: windows-2025
     timeout-minutes: 25
@@ -201,7 +249,7 @@ jobs:
           retention-days: 30
 
   publish:
-    needs: [macos, windows-package]
+    needs: [macos, windows-package, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -219,6 +267,14 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: 4dref-windows-release
+          path: dist/final
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: 4dref-linux-x64-release
+          path: dist/final
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: 4dref-linux-arm64-release
           path: dist/final
       - name: Verify release assets and create the release
         run: |
@@ -238,6 +294,8 @@ jobs:
           expected = {
               "4dref-macos-universal.tar.xz": "universal-apple-darwin",
               "4dref-windows-x64.tar.xz": "x86_64-pc-windows-msvc",
+              "4dref-linux-x64.tar.xz": "x86_64-unknown-linux-musl",
+              "4dref-linux-arm64.tar.xz": "aarch64-unknown-linux-musl",
           }
           for name, target in expected.items():
               archive = Path("dist/final") / name
@@ -251,4 +309,4 @@ jobs:
           PY
           gh release create "$tag" dist/final/* --target "$GITHUB_SHA" \
             --title "4dref $version" \
-            --notes "4dref $version. macOS universal binary signed with Developer ID and notarized by Apple; Windows x64 binary Authenticode-signed through central signing. Verify archives against SHA256SUMS before use."
+            --notes "4dref $version. Static Linux x64 and arm64 binaries; macOS universal binary signed with Developer ID and notarized by Apple; Windows x64 binary Authenticode-signed through central signing. Verify archives against SHA256SUMS before use."

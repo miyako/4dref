@@ -15,10 +15,14 @@ ROOT = Path(__file__).resolve().parent.parent
 BINARIES = {
     "universal-apple-darwin": "4dref",
     "x86_64-pc-windows-msvc": "4dref.exe",
+    "x86_64-unknown-linux-musl": "4dref",
+    "aarch64-unknown-linux-musl": "4dref",
 }
 RELEASE_NAMES = {
     "universal-apple-darwin": "4dref-macos-universal.tar.xz",
     "x86_64-pc-windows-msvc": "4dref-windows-x64.tar.xz",
+    "x86_64-unknown-linux-musl": "4dref-linux-x64.tar.xz",
+    "aarch64-unknown-linux-musl": "4dref-linux-arm64.tar.xz",
 }
 
 
@@ -30,6 +34,13 @@ def check_binary(data, target):
     if target == "universal-apple-darwin":
         if len(data) < 8 or data[:4] != b"\xca\xfe\xba\xbe":
             raise ValueError("expected a universal Mach-O executable")
+        return
+    if target.endswith("-linux-musl"):
+        if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+            raise ValueError("expected a little-endian 64-bit ELF executable")
+        expected_machine = 0x3E if target.startswith("x86_64") else 0xB7
+        if int.from_bytes(data[18:20], "little") != expected_machine:
+            raise ValueError("ELF machine does not match the target architecture")
         return
     if len(data) < 64 or data[:2] != b"MZ":
         raise ValueError("expected a Windows PE executable")
