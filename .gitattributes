@@ -1,0 +1,2 @@
+# Embedded references are checksum-verified; their exact bytes must survive checkout.
+data/** -text
