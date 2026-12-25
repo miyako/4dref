@@ -31,9 +31,11 @@ dispatch, with the exact file `4dref.exe`.
 ## Verification
 
 Both archives are built deterministically by `scripts/package.py`. The workflow
-rebuilds the macOS archive and compares the two byte-for-byte. Each archive has a
-`.sha256` file and an embedded `manifest.json` with the source revision and
-binary digest. `scripts/verify_asset.py` checks the archive digest, expected
+rebuilds the macOS archive and compares the two byte-for-byte. Assets follow the
+skills release convention: `4dref-macos-universal.tar.xz` and
+`4dref-windows-x64.tar.xz`, with one `SHA256SUMS` asset containing the hashes of
+both archives. Each archive embeds a `manifest.json` with the source revision
+and binary digest. `scripts/verify_asset.py` checks the archive digest, expected
 member names, target-specific executable format and the binary digest before
 upload. The publish job creates the GitHub release only after all assets pass
 these checks.

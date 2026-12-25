@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Build a deterministic release ZIP from an already-built (and, for a
+"""Build a deterministic release archive from an already-built (and, for a
 release, already-signed) executable. This script never signs anything."""
 
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
+import tarfile
 import tomllib
-import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 BINARIES = {
     "universal-apple-darwin": "4dref",
     "x86_64-pc-windows-msvc": "4dref.exe",
+}
+RELEASE_NAMES = {
+    "universal-apple-darwin": "4dref-macos-universal.tar.xz",
+    "x86_64-pc-windows-msvc": "4dref-windows-x64.tar.xz",
 }
 
 
@@ -48,7 +53,7 @@ def main():
     binary = args.binary.read_bytes()
     check_binary(binary, args.target)
     archive_name = BINARIES[args.target]
-    output = args.output / f"4dref-v{version}-{args.target}.zip"
+    output = args.output / RELEASE_NAMES[args.target]
     args.output.mkdir(parents=True, exist_ok=True)
     files = {
         archive_name: binary,
@@ -72,21 +77,25 @@ def main():
     }
     files["manifest.json"] = canonical_json(manifest)
 
-    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+    def add(tar, name, data, executable=False):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        info.mtime = 0
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mode = 0o755 if executable else 0o644
+        tar.addfile(info, io.BytesIO(data))
+
+    with tarfile.open(output, "w:xz", preset=9) as archive:
         for name, data in sorted(files.items()):
-            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            info.create_system = 3
-            info.external_attr = (0o100755 if name == archive_name else 0o100644) << 16
-            info.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            add(archive, name, data, executable=(name == archive_name))
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
-    output.with_suffix(output.suffix + ".sha256").write_bytes(f"{digest}  {output.name}\n".encode())
     print(f"{output} sha256={digest}")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, KeyError, tarfile.TarError) as error:
         print(f"package error: {error}", file=sys.stderr)
         raise SystemExit(1)

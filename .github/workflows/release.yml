@@ -107,9 +107,9 @@ jobs:
               --evidence dist/macos-work/evidence.json \
               --revision "$GITHUB_SHA" --output "$output"
           done
-          cmp dist/release-macos/*.zip dist/release-macos-repro/*.zip
-          for archive in dist/release-macos/*.zip; do
-            hash=$(cut -d ' ' -f 1 "$archive.sha256")
+          cmp dist/release-macos/4dref-macos-universal.tar.xz dist/release-macos-repro/4dref-macos-universal.tar.xz
+          for archive in dist/release-macos/*.tar.xz; do
+            hash=$(shasum -a 256 "$archive" | awk '{print $1}')
             python3 scripts/verify_asset.py "$archive" --target universal-apple-darwin --sha256 "$hash"
           done
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -189,8 +189,8 @@ jobs:
             --binary "$RUNNER_TEMP/windows-signed/signed/4dref.exe" \
             --evidence "$RUNNER_TEMP/windows-signed/evidence.json" \
             --revision "$GITHUB_SHA" --output dist/release-windows
-          for archive in dist/release-windows/*.zip; do
-            hash=$(cut -d ' ' -f 1 "$archive.sha256")
+          for archive in dist/release-windows/*.tar.xz; do
+            hash=$(sha256sum "$archive" | awk '{print $1}')
             python scripts/verify_asset.py "$archive" --target x86_64-pc-windows-msvc --sha256 "$hash"
           done
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -230,20 +230,25 @@ jobs:
             exit 1
           fi
           python3 - <<'PY'
-          import glob, subprocess, sys
+          import hashlib
+          import sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
           from verify_asset import verify
-          version = __import__("tomllib").load(open("Cargo.toml", "rb"))["package"]["version"]
           expected = {
-              f"4dref-v{version}-universal-apple-darwin.zip": "universal-apple-darwin",
-              f"4dref-v{version}-x86_64-pc-windows-msvc.zip": "x86_64-pc-windows-msvc",
+              "4dref-macos-universal.tar.xz": "universal-apple-darwin",
+              "4dref-windows-x64.tar.xz": "x86_64-pc-windows-msvc",
           }
           for name, target in expected.items():
               archive = Path("dist/final") / name
-              digest = archive.with_suffix(".zip.sha256").read_text().split()[0]
+              digest = hashlib.sha256(archive.read_bytes()).hexdigest()
               verify(archive, target, digest)
+          sums = []
+          for name in sorted(expected):
+              digest = hashlib.sha256((Path("dist/final") / name).read_bytes()).hexdigest()
+              sums.append(f"{digest}  {name}\n")
+          Path("dist/final/SHA256SUMS").write_bytes("".join(sums).encode())
           PY
           gh release create "$tag" dist/final/* --target "$GITHUB_SHA" \
             --title "4dref $version" \
-            --notes "4dref $version. macOS universal binary signed with Developer ID and notarized by Apple; Windows x86_64 binary Authenticode-signed through central signing. Verify each archive against its .sha256 file before use."
+            --notes "4dref $version. macOS universal binary signed with Developer ID and notarized by Apple; Windows x64 binary Authenticode-signed through central signing. Verify archives against SHA256SUMS before use."

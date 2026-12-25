@@ -6,9 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-import zipfile
+import tarfile
 
-from package import BINARIES, check_binary
+from package import BINARIES, RELEASE_NAMES, check_binary
 
 
 def verify(archive_path, target, expected_sha256):
@@ -16,30 +16,24 @@ def verify(archive_path, target, expected_sha256):
     actual = hashlib.sha256(archive_bytes).hexdigest()
     if actual != expected_sha256:
         raise ValueError(f"archive SHA-256 mismatch: {actual} != {expected_sha256}")
-    with zipfile.ZipFile(archive_path) as archive:
-        names = set(archive.namelist())
+    if archive_path.name != RELEASE_NAMES.get(target):
+        raise ValueError(f"unexpected archive name for {target}")
+    with tarfile.open(archive_path, "r:xz") as archive:
+        names = set(archive.getnames())
         binary_name = BINARIES[target]
         required = {binary_name, "manifest.json", "README.md", "LICENSE", "docs/SUPPORT.md"}
         if not required.issubset(names):
             raise ValueError(f"archive is missing required members: {sorted(required - names)}")
-        manifest = json.loads(archive.read("manifest.json"))
+        manifest = json.loads(archive.extractfile("manifest.json").read())
         if manifest.get("target") != target or manifest.get("binary") != binary_name:
             raise ValueError("manifest target or binary name mismatch")
-        binary = archive.read(binary_name)
+        binary = archive.extractfile(binary_name).read()
         check_binary(binary, target)
         if hashlib.sha256(binary).hexdigest() != manifest.get("binary_sha256"):
             raise ValueError("binary SHA-256 does not match manifest")
-        if manifest.get("version") != _version_from_archive_name(archive_path.name):
-            raise ValueError("manifest version does not match archive name")
+        if not manifest.get("version"):
+            raise ValueError("manifest has no version")
         return manifest
-
-
-def _version_from_archive_name(name):
-    prefix, suffix = "4dref-v", "-universal-apple-darwin.zip"
-    parts = name.split("-", 3)
-    if len(parts) < 3 or not name.startswith(prefix):
-        raise ValueError("unexpected archive name")
-    return parts[1].removeprefix("v")
 
 
 def main():
@@ -55,6 +49,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, json.JSONDecodeError) as error:
+    except (OSError, ValueError, KeyError, tarfile.TarError, json.JSONDecodeError) as error:
         print(f"verify error: {error}", file=sys.stderr)
         raise SystemExit(1)
