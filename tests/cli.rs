@@ -100,3 +100,56 @@ fn version_explicit_variant_is_not_silently_substituted() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["details"]["requestedVersion"], "1999");
 }
+
+#[test]
+fn settings_lookup_returns_observed_value_and_non_authority_warning() {
+    let directory = std::env::temp_dir().join(format!("4dref-settings-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("default.4DSettings");
+    std::fs::write(
+        &path,
+        r#"<preferences><com.4d><database><cache size_fixed="200"/></database></com.4d></preferences>"#,
+    )
+    .unwrap();
+    let output = run(&[
+        "settings",
+        "get",
+        path.to_str().unwrap(),
+        "--at",
+        "/preferences/com.4d/database/cache/@size_fixed",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["matches"][0]["observedValue"], "200");
+    assert_eq!(value["source"]["version"], "unknown");
+    assert!(value["caution"].as_str().unwrap().contains("not verified"));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn missing_settings_entry_is_unknown_not_unsupported() {
+    let directory =
+        std::env::temp_dir().join(format!("4dref-settings-missing-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("default.4DSettings");
+    std::fs::write(&path, "<preferences/>").unwrap();
+    let output = run(&[
+        "settings",
+        "get",
+        path.to_str().unwrap(),
+        "--at",
+        "/preferences/com.4d/general/@new_setting",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(3));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "unknown_setting");
+    assert!(value["error"]["suggestion"]
+        .as_str()
+        .unwrap()
+        .contains("does not establish"));
+    let _ = std::fs::remove_dir_all(directory);
+}

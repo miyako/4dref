@@ -17,6 +17,17 @@ The source does not record 4D product versions. The only vocabulary variant is
 availability as **unknown**, never as a claim that a feature is supported in a
 particular 4D release.
 
+## Settings snapshots
+
+`settings get` and `settings search` operate only on a file supplied by the
+caller; `default.4DSettings` is not bundled. Results identify the local file by
+name and SHA-256 and preserve explanatory comments where available, but describe
+only values observed in that snapshot. The file is non-authoritative and can
+drift from 4D's declarations, so a missing entry means unknown, not unsupported.
+Its contents do not establish effective defaults. In particular, compatibility
+comments can mean factory settings for new structures. The source file carries
+no product version, so the version is reported as unknown.
+
 ## What validation means
 
 - **Form**: validation is JSON Schema structural validation of a `.4DForm`

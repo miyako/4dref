@@ -35,6 +35,8 @@ requires `xmllint`; language lookups require the separately installed
 4dref form property listbox.selectionMode
 4dref form enum button.action
 4dref catalog element table
+4dref settings get path/to/default.4DSettings --at /preferences/com.4d/database/cache/@size_fixed
+4dref settings search path/to/default.4DSettings "cache"
 4dref schema validate form path/to/form.4DForm
 4dref schema get form --format raw > formsSchema.json
 ```
@@ -63,6 +65,11 @@ compatibility are reported as unknown. Form validation is structural JSON Schema
 validation; Catalog validation is DTD syntactic validation. Neither is a 4D
 runtime acceptance test. Token counts are documented heuristic estimates, not
 model-specific tokenizer output.
+
+Settings lookups require an explicitly supplied `default.4DSettings` XML file.
+They report values observed in that file, its SHA-256 and available nearby
+explanatory comments; they do not verify effective defaults or establish
+support. The reference file is not bundled, and a missing entry means unknown.
 
 ## License
 

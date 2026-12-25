@@ -11,6 +11,7 @@ mod language;
 mod output;
 mod registry;
 mod search;
+mod settings;
 mod validate;
 
 use clap::{Args, Parser, Subcommand};
@@ -69,6 +70,11 @@ enum Command {
     Catalog {
         #[command(subcommand)]
         command: CatalogCommand,
+    },
+    /// Query a caller-supplied default.4DSettings XML snapshot.
+    Settings {
+        #[command(subcommand)]
+        command: SettingsCommand,
     },
     /// Deterministic local or external searches.
     Search {
@@ -181,6 +187,23 @@ enum CatalogCommand {
         element: String,
         #[arg(long)]
         closure: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SettingsCommand {
+    /// Look up an exact XML path or an element's attributes.
+    Get {
+        file: PathBuf,
+        #[arg(long)]
+        at: String,
+    },
+    /// Search setting paths, observed values and explanatory comments.
+    Search {
+        file: PathBuf,
+        query: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
 }
 
@@ -371,6 +394,7 @@ fn run(cli: Cli, options: Options) -> Result<i32> {
         Command::Schema { command } => handle_schema(&options, command),
         Command::Form { command } => handle_form(&options, command),
         Command::Catalog { command } => handle_catalog(&options, command),
+        Command::Settings { command } => handle_settings(&options, command),
         Command::Search { command } => handle_search(&options, command),
         Command::Command { name } => {
             let (value, summary) = language::command_lookup(&name)?;
@@ -426,6 +450,15 @@ fn run(cli: Cli, options: Options) -> Result<i32> {
             describe_reference(&options, &name)
         }
     }
+}
+
+fn handle_settings(options: &Options, command: SettingsCommand) -> Result<i32> {
+    let (value, summary) = match command {
+        SettingsCommand::Get { file, at } => settings::get(&file, &at)?,
+        SettingsCommand::Search { file, query, limit } => settings::search(&file, &query, limit)?,
+    };
+    emit(options, &value, &summary, None)?;
+    Ok(EXIT_OK)
 }
 
 fn handle_list(options: &Options, kind: Option<ListKind>) -> Result<i32> {
