@@ -1,0 +1,39 @@
+# Release process
+
+Releases are produced only by the manual `Signed release` workflow on `main`.
+The Cargo package version is immutable for a published tag.
+
+## macOS
+
+The workflow builds both `aarch64-apple-darwin` and `x86_64-apple-darwin`,
+combines them with `lipo`, and checks the result is a two-slice executable. It
+imports `APPLE_DEVELOPER_ID_CERTIFICATE` into a temporary keychain, signs with a
+Developer ID Application identity, hardened runtime and a secure timestamp, then
+submits the exact signed bytes to `notarytool`. A release is produced only after
+the submission status is `Accepted`.
+
+A standalone Mach-O executable has no container to receive a stapled ticket, so
+the archive contains the accepted notarization receipt and the signed binary.
+Gatekeeper validates the signature and ticket online on first use.
+
+## Windows
+
+The workflow builds the x86_64 PE on a Windows runner and uploads the unsigned
+`4dref.exe` with the artifact name required by
+`miyako/4d-windows-signing`. Signing is delegated to the centrally approved,
+service-pinned reusable workflow; no signing secret or OIDC token is available
+to the build job. The signed artifact and its `evidence.json` are packaged
+
+The repository must be present in the central signing policy for
+`miyako/4dref/.github/workflows/release.yml` on `refs/heads/main`, manual
+dispatch, with the exact file `4dref.exe`.
+
+## Verification
+
+Both archives are built deterministically by `scripts/package.py`. The workflow
+rebuilds the macOS archive and compares the two byte-for-byte. Each archive has a
+`.sha256` file and an embedded `manifest.json` with the source revision and
+binary digest. `scripts/verify_asset.py` checks the archive digest, expected
+member names, target-specific executable format and the binary digest before
+upload. The publish job creates the GitHub release only after all assets pass
+these checks.

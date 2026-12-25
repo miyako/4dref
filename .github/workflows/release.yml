@@ -1,0 +1,249 @@
+name: Signed release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 4dref-release
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Build both macOS slices
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+          mkdir -p dist/macos-work
+          lipo -create target/aarch64-apple-darwin/release/4dref \
+            target/x86_64-apple-darwin/release/4dref -output dist/macos-work/4dref
+          lipo -archs dist/macos-work/4dref
+      - name: Sign the universal executable
+        env:
+          APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
+          APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          certificate="$RUNNER_TEMP/4dref-signing.p12"
+          keychain="$RUNNER_TEMP/4dref-release.keychain-db"
+          trap 'rm -f "$certificate"' EXIT
+          printf '%s' "$APPLE_DEVELOPER_ID_CERTIFICATE" | base64 --decode > "$certificate"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/{print $2}')"
+          echo "Captured identity: ${identity:-<none>}"
+          [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]] || { echo "Expected one valid Developer ID Application identity"; exit 1; }
+          codesign --force --sign "$identity" --options runtime --timestamp dist/macos-work/4dref
+          codesign --verify --strict --all-architectures --verbose=2 dist/macos-work/4dref
+          dist/macos-work/4dref version
+      - name: Notarize the exact signed executable
+        env:
+          NOTARYTOOL_APPLE_ID: ${{ secrets.NOTARYTOOL_APPLE_ID }}
+          NOTARYTOOL_TEAM_ID: ${{ secrets.NOTARYTOOL_TEAM_ID }}
+          NOTARYTOOL_PASSWORD: ${{ secrets.NOTARYTOOL_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("dist/macos-work/notary-submission.zip", "x", zipfile.ZIP_DEFLATED) as archive:
+              archive.write("dist/macos-work/4dref", "4dref")
+          PY
+          xcrun notarytool submit dist/macos-work/notary-submission.zip \
+            --apple-id "$NOTARYTOOL_APPLE_ID" --team-id "$NOTARYTOOL_TEAM_ID" \
+            --password "$NOTARYTOOL_PASSWORD" --wait --timeout 20m --output-format json \
+            > dist/macos-work/notary-receipt.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          receipt = json.loads(Path("dist/macos-work/notary-receipt.json").read_text())
+          assert receipt["status"] == "Accepted", f"Notarization status: {receipt['status']}"
+          print("Notarization accepted:", receipt["id"])
+          PY
+      - name: Package twice and verify signed macOS bytes
+        env:
+          NOTARYTOOL_TEAM_ID: ${{ secrets.NOTARYTOOL_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          receipt = json.loads(Path("dist/macos-work/notary-receipt.json").read_text())
+          details = subprocess.run(["codesign", "--display", "--verbose=4", "dist/macos-work/4dref"],
+                                   capture_output=True, text=True, check=True).stderr
+          evidence = {
+              "signed": True,
+              "notarized": True,
+              "architectures": ["arm64", "x86_64"],
+              "notarySubmission": {"id": receipt["id"], "status": receipt["status"]},
+              "codesign": details,
+          }
+          Path("dist/macos-work/evidence.json").write_text(json.dumps(evidence, sort_keys=True, indent=2) + "\n")
+          PY
+          for output in dist/release-macos dist/release-macos-repro; do
+            python3 scripts/package.py --target universal-apple-darwin \
+              --binary dist/macos-work/4dref \
+              --evidence dist/macos-work/evidence.json \
+              --revision "$GITHUB_SHA" --output "$output"
+          done
+          cmp dist/release-macos/*.zip dist/release-macos-repro/*.zip
+          for archive in dist/release-macos/*.zip; do
+            hash=$(cut -d ' ' -f 1 "$archive.sha256")
+            python3 scripts/verify_asset.py "$archive" --target universal-apple-darwin --sha256 "$hash"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: 4dref-macos-release
+          path: dist/release-macos/*
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-unsigned:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.0
+          targets: x86_64-pc-windows-msvc
+      - name: Build unsigned Windows executable
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        id: unsigned
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/x86_64-pc-windows-msvc/release/4dref.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  windows-sign:
+    needs: windows-unsigned
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.windows-unsigned.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.windows-unsigned.outputs.artifact-digest }}
+
+  windows-package:
+    needs: windows-sign
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.windows-sign.outputs.signed-artifact-id }}
+          path: ${{ runner.temp }}/windows-signed
+          merge-multiple: true
+      - name: Package the signed executable
+        run: |
+          set -euo pipefail
+          python scripts/package.py --target x86_64-pc-windows-msvc \
+            --binary "$RUNNER_TEMP/windows-signed/signed/4dref.exe" \
+            --evidence "$RUNNER_TEMP/windows-signed/evidence.json" \
+            --revision "$GITHUB_SHA" --output dist/release-windows
+          for archive in dist/release-windows/*.zip; do
+            hash=$(cut -d ' ' -f 1 "$archive.sha256")
+            python scripts/verify_asset.py "$archive" --target x86_64-pc-windows-msvc --sha256 "$hash"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: 4dref-windows-release
+          path: dist/release-windows/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [macos, windows-package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: 4dref-macos-release
+          path: dist/final
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: 4dref-windows-release
+          path: dist/final
+      - name: Verify release assets and create the release
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          tag="v$version"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag"; then
+            echo "Tag $tag already exists; refusing to replace a release" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import glob, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from verify_asset import verify
+          version = __import__("tomllib").load(open("Cargo.toml", "rb"))["package"]["version"]
+          expected = {
+              f"4dref-v{version}-universal-apple-darwin.zip": "universal-apple-darwin",
+              f"4dref-v{version}-x86_64-pc-windows-msvc.zip": "x86_64-pc-windows-msvc",
+          }
+          for name, target in expected.items():
+              archive = Path("dist/final") / name
+              digest = archive.with_suffix(".zip.sha256").read_text().split()[0]
+              verify(archive, target, digest)
+          PY
+          gh release create "$tag" dist/final/* --target "$GITHUB_SHA" \
+            --title "4dref $version" \
+            --notes "4dref $version. macOS universal binary signed with Developer ID and notarized by Apple; Windows x86_64 binary Authenticode-signed through central signing. Verify each archive against its .sha256 file before use."
