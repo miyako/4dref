@@ -80,7 +80,7 @@ def main():
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
-    output.with_suffix(output.suffix + ".sha256").write_text(f"{digest}  {output.name}\n")
+    output.with_suffix(output.suffix + ".sha256").write_bytes(f"{digest}  {output.name}\n".encode())
     print(f"{output} sha256={digest}")
 
 
